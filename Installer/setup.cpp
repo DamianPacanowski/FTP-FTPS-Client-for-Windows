@@ -3,7 +3,6 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <commctrl.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <objbase.h>
@@ -160,35 +159,52 @@ std::wstring Format(const wchar_t* key, const std::wstring& path = L"", const st
     return result;
 }
 
+// Keep the original native MessageBox layout and icons. A thread-local CBT
+// hook supplies the captions from the selected language resource, rather than
+// from the Windows message-box language (which can differ from our fallback).
+struct MessageBoxCaptions {
+    const std::wstring& title;
+    const std::wstring& yes;
+    const std::wstring& no;
+    const std::wstring& ok;
+    bool question;
+};
+
+MessageBoxCaptions* activeCaptions = nullptr; // installer has one UI thread
+
+LRESULT CALLBACK LocalizeMessageBox(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HCBT_ACTIVATE && activeCaptions) {
+        HWND hwnd = reinterpret_cast<HWND>(wParam);
+        wchar_t className[32] = {};
+        wchar_t title[512] = {};
+        if (GetClassNameW(hwnd, className, 32) && std::wcscmp(className, L"#32770") == 0 &&
+            GetWindowTextW(hwnd, title, 512) && activeCaptions->title == title) {
+            if (activeCaptions->question && GetDlgItem(hwnd, IDYES) && GetDlgItem(hwnd, IDNO)) {
+                SetDlgItemTextW(hwnd, IDYES, activeCaptions->yes.c_str());
+                SetDlgItemTextW(hwnd, IDNO, activeCaptions->no.c_str());
+            } else if (!activeCaptions->question && GetDlgItem(hwnd, IDOK)) {
+                SetDlgItemTextW(hwnd, IDOK, activeCaptions->ok.c_str());
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
 int Show(const wchar_t* key, UINT flags, const std::wstring& path = L"", const std::wstring& code = L"", const std::wstring& oldVersion = L"") {
     const std::wstring content = Format(key, path, code, oldVersion);
     const std::wstring title = Format(L"title");
-    const bool question = (flags & MB_TYPEMASK) == MB_YESNO;
     const std::wstring yes = Tr(L"button_yes");
     const std::wstring no = Tr(L"button_no");
     const std::wstring ok = Tr(L"button_ok");
-    const TASKDIALOG_BUTTON choices[] = {{IDYES, yes.c_str()}, {IDNO, no.c_str()}};
-    const TASKDIALOG_BUTTON acknowledge[] = {{IDOK, ok.c_str()}};
-    TASKDIALOGCONFIG dialog = {};
-    dialog.cbSize = sizeof(dialog);
-    dialog.hInstance = GetModuleHandleW(nullptr);
-    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-    dialog.pszWindowTitle = title.c_str();
-    dialog.pszContent = content.c_str();
-    dialog.cButtons = question ? 2 : 1;
-    dialog.pButtons = question ? choices : acknowledge;
-    dialog.nDefaultButton = question ? ((flags & MB_DEFMASK) == MB_DEFBUTTON2 ? IDNO : IDYES) : IDOK;
-    switch (flags & MB_ICONMASK) {
-        case MB_ICONWARNING: dialog.pszMainIcon = TD_WARNING_ICON; break;
-        case MB_ICONERROR: dialog.pszMainIcon = TD_ERROR_ICON; break;
-        default: dialog.pszMainIcon = TD_INFORMATION_ICON; break;
-    }
-    int selected = IDCANCEL;
-    HRESULT hr = TaskDialogIndirect(&dialog, &selected, nullptr, nullptr);
-    if (SUCCEEDED(hr)) return selected;
-    // Emergency fallback if Windows cannot create a task dialog. The text
-    // remains translated; only the native button captions may differ.
-    return MessageBoxW(nullptr, content.c_str(), title.c_str(), flags);
+    MessageBoxCaptions captions = {title, yes, no, ok, (flags & MB_TYPEMASK) == MB_YESNO};
+    MessageBoxCaptions* previous = activeCaptions;
+    activeCaptions = &captions;
+    HHOOK hook = SetWindowsHookExW(WH_CBT, LocalizeMessageBox, nullptr, GetCurrentThreadId());
+    // If the hook cannot be installed, retain a functional native dialog.
+    const int result = MessageBoxW(nullptr, content.c_str(), title.c_str(), flags);
+    activeCaptions = previous;
+    if (hook) UnhookWindowsHookEx(hook);
+    return result;
 }
 
 std::wstring HexCode(unsigned long code) {

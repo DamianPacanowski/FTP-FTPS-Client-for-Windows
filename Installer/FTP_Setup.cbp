@@ -25,7 +25,6 @@
             <Add library="shell32" />
             <Add library="uuid" />
             <Add library="version" />
-            <Add library="comctl32" />
         </Linker>
         <ExtraCommands>
             <Add before="cmd /c call &quot;$(PROJECT_DIR)generate_languages.cmd&quot;" />

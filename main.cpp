@@ -31,7 +31,7 @@ HWND hLanguageLabel, hLanguage;
 using Text = std::basic_string<TCHAR>;
 
 // Internal file kinds; never compare translated text.
-enum FileKind { KIND_FILE = 1, KIND_FOLDER = 2, KIND_EXTENSION = 3 };
+enum FileKind { KIND_FILE = 1, KIND_FOLDER = 2, KIND_EXTENSION = 3, KIND_UNSUPPORTED = 4 };
 
 FileKind GetItemKind(HWND list, int index)
 {
@@ -685,7 +685,14 @@ const TCHAR* Tr(const char* key)
 {
     auto found = activeLanguage.find(key);
     // All keys are validated before a language is activated.
-    return found == activeLanguage.end() ? _T("") : found->second.c_str();
+    if (found != activeLanguage.end()) return found->second.c_str();
+    auto english = builtinLanguages.find(_T("en.lang"));
+    if (english != builtinLanguages.end())
+    {
+        auto fallback = english->second.strings.find(key);
+        if (fallback != english->second.strings.end()) return fallback->second.c_str();
+    }
+    return _T("");
 }
 
 Text Format(const char* key, std::initializer_list<Text> values)
@@ -1476,6 +1483,51 @@ Text AnsiToTChar(const std::string& str)
 // TWORZENIE KONTROLEK GUI
 // ==========================================
 
+LRESULT CALLBACK FileListProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_KEYDOWN && wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000))
+    {
+        if (ListView_GetItemCount(hwnd) <= 1) return 0;
+        ListView_SetItemState(hwnd, -1, LVIS_SELECTED, LVIS_SELECTED);
+        ListView_SetItemState(hwnd, 0, 0, LVIS_SELECTED);
+        if (ListView_GetItemCount(hwnd) > 1 && ListView_GetNextItem(hwnd, -1, LVNI_FOCUSED) <= 0)
+            ListView_SetItemState(hwnd, 1, LVIS_FOCUSED, LVIS_FOCUSED);
+        return 0;
+    }
+    if (msg == WM_CHAR && wParam == 1) return 0;
+    if (msg == WM_RBUTTONDOWN)
+    {
+        LVHITTESTINFO hit = {};
+        hit.pt.x = static_cast<short>(LOWORD(lParam));
+        hit.pt.y = static_cast<short>(HIWORD(lParam));
+        int row = ListView_SubItemHitTest(hwnd, &hit);
+        SetFocus(hwnd);
+        if (row < 0 || !(ListView_GetItemState(hwnd, row, LVIS_SELECTED) & LVIS_SELECTED))
+        {
+            ListView_SetItemState(hwnd, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+            if (row >= 0) ListView_SetItemState(hwnd, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+        return 0;
+    }
+    if (msg == WM_RBUTTONUP)
+    {
+        LVHITTESTINFO hit = {};
+        hit.pt.x = static_cast<short>(LOWORD(lParam));
+        hit.pt.y = static_cast<short>(HIWORD(lParam));
+        int row = ListView_SubItemHitTest(hwnd, &hit);
+        NMITEMACTIVATE notice = {};
+        notice.hdr.hwndFrom = hwnd;
+        notice.hdr.idFrom = GetDlgCtrlID(hwnd);
+        notice.hdr.code = NM_RCLICK;
+        notice.iItem = row;
+        notice.ptAction = hit.pt;
+        SendMessage(GetParent(hwnd), WM_NOTIFY, notice.hdr.idFrom, reinterpret_cast<LPARAM>(&notice));
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, FileListProc, id);
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
 void CreateControls(HWND hwnd)
 {
     HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -1543,11 +1595,11 @@ void CreateControls(HWND hwnd)
         WS_CHILD | WS_VISIBLE | SS_NOPREFIX, 550, 88, 400, 22, hwnd, NULL, NULL, NULL);
 
     hLocalList = CreateWindow(WC_LISTVIEW, _T(""),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+        WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | WS_TABSTOP,
         10, 113, 490, 350, hwnd, (HMENU)101, NULL, NULL);
 
     hRemoteList = CreateWindow(WC_LISTVIEW, _T(""),
-        WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+        WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | WS_TABSTOP,
         550, 113, 490, 350, hwnd, (HMENU)102, NULL, NULL);
 
     hUpload = CreateWindow(_T("BUTTON"), Tr("ui.upload"),
@@ -1578,6 +1630,8 @@ void CreateControls(HWND hwnd)
     };
     for (HWND h : controls) add(h);
     for (HWND h : {hHost,hPort,hLogin,hPassword,hLog}) LocalizeEdit(h);
+    SetWindowSubclass(hLocalList, FileListProc, 1, 0);
+    SetWindowSubclass(hRemoteList, FileListProc, 1, 0);
 }
 
 // ==========================================
@@ -1637,6 +1691,7 @@ void ApplyLanguage(HWND hwnd)
             FileKind kind = GetItemKind(list, i);
             if (kind == KIND_FOLDER) SetListText(list, i, 2, Tr("type.folder"));
             else if (kind == KIND_FILE) SetListText(list, i, 2, Tr("type.file"));
+            else if (kind == KIND_UNSUPPORTED) SetListText(list, i, 2, Tr("type.unsupported"));
             const auto& data = list == hLocalList ? localDisplay : remoteDisplay;
             if (static_cast<size_t>(i) < data.size()) RenderFileData(list, i, data[i]);
         }
@@ -1866,7 +1921,9 @@ bool LoadRemoteDirectory()
 
         LVITEM lv = {};
         lv.mask = LVIF_TEXT | LVIF_PARAM;
-        lv.lParam = isDir ? KIND_FOLDER : (name.rfind('.') != std::string::npos ? KIND_EXTENSION : KIND_FILE);
+        lv.lParam = isDir ? KIND_FOLDER :
+            (perms[0] != '-' ? KIND_UNSUPPORTED : (name.rfind('.') != std::string::npos ? KIND_EXTENSION : KIND_FILE));
+        if (ToUtf8(nameT) != name) lv.lParam = KIND_UNSUPPORTED;
         lv.iItem = index;
         lv.pszText = (LPTSTR)nameT.c_str();
         ListView_InsertItem(hRemoteList, &lv);
@@ -1877,7 +1934,11 @@ bool LoadRemoteDirectory()
         data.day = AnsiToTChar(day); data.month = AnsiToTChar(month); data.yearOrTime = AnsiToTChar(timeOrYear);
         std::basic_string<TCHAR> typeT = Tr("type.file");
 
-        if (isDir)
+        if (lv.lParam == KIND_UNSUPPORTED)
+        {
+            typeT = Tr("type.unsupported");
+        }
+        else if (isDir)
         {
             typeT = Tr("type.folder");
         }
@@ -1977,6 +2038,97 @@ bool IsSafeRemoteName(const Text& name)
     return true;
 }
 
+struct SelectedEntry { Text name; FileKind kind; int index; };
+
+std::vector<SelectedEntry> SelectedEntries(HWND list)
+{
+    std::vector<SelectedEntry> entries;
+    for (int i = ListView_GetNextItem(list, -1, LVNI_SELECTED); i >= 0;
+         i = ListView_GetNextItem(list, i, LVNI_SELECTED))
+    {
+        if (i == 0) continue; // Parent navigation is never a file operation target.
+        TCHAR name[MAX_PATH] = {};
+        ListView_GetItemText(list, i, 0, name, MAX_PATH);
+        entries.push_back({name, GetItemKind(list, i), i});
+    }
+    return entries;
+}
+
+Text JoinPath(const Text& parent, const Text& name, TCHAR separator)
+{
+    return parent + ((!parent.empty() && parent.back() == separator) ? Text() : Text(1, separator)) + name;
+}
+
+bool CanOpenLocalSelection(const std::vector<SelectedEntry>& entries)
+{
+    if (entries.empty()) return false;
+    if (entries.size() == 1) return true;
+    for (const auto& entry : entries) if (entry.kind == KIND_FOLDER) return false;
+    return true;
+}
+
+void OpenLocalSelected()
+{
+    auto entries = SelectedEntries(hLocalList);
+    if (!CanOpenLocalSelection(entries)) return;
+    if (entries.size() == 1) { OpenLocalItem(entries.front().index); return; }
+    for (const auto& entry : entries)
+    {
+        if (!IsSafeLocalName(entry.name)) { AddLog("log.invalid_name"); continue; }
+        Text path = BuildLocalFullPath(entry.name.c_str());
+        DWORD attrs = GetFileAttributes(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) { AddLog("log.open_failed", entry.name); continue; }
+        HINSTANCE res = ShellExecute(NULL, _T("open"), path.c_str(), NULL, currentLocalPath, SW_SHOWNORMAL);
+        AddLog((INT_PTR)res <= 32 ? "log.open_failed" : "log.opened", entry.name);
+    }
+}
+
+struct TreeEntry { Text name; bool directory; };
+
+bool ReadLocalChildren(const Text& path, std::vector<TreeEntry>& entries)
+{
+    entries.clear();
+    DWORD attrs = GetFileAttributes(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    WIN32_FIND_DATA fd = {};
+    HANDLE find = FindFirstFile(JoinPath(path, _T("*"), _T('\\')).c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    bool ok = true;
+    do
+    {
+        Text name = fd.cFileName;
+        if (name == _T(".") || name == _T("..")) continue;
+        if (!IsSafeLocalName(name) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) { ok = false; break; }
+        entries.push_back({name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0});
+    } while (FindNextFile(find, &fd));
+    if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = false;
+    FindClose(find);
+    return ok;
+}
+
+bool DeleteLocalTree(const Text& path, bool directory, unsigned depth = 0)
+{
+    if (depth >= 128) return false;
+    DWORD attrs = GetFileAttributes(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) return false;
+    if (!directory) return DeleteFile(path.c_str()) != FALSE;
+    std::vector<TreeEntry> children;
+    if (!ReadLocalChildren(path, children)) return false;
+    bool ok = true;
+    for (const auto& child : children)
+        if (!DeleteLocalTree(JoinPath(path, child.name, _T('\\')), child.directory, depth + 1)) ok = false;
+    return ok && RemoveDirectory(path.c_str()) != FALSE;
+}
+
+bool ConfirmDeletion(HWND hwnd, bool remote, const std::vector<SelectedEntry>& entries)
+{
+    Text value = FromBytes(std::to_string(entries.size()));
+    if (entries.size() == 1) value += _T(" - ") + entries.front().name;
+    return Confirm(hwnd, "dialog.confirm_delete", remote ? "dialog.confirm_remote_batch" : "dialog.confirm_local_batch", value);
+}
+
 void CreateLocalFile(HWND hwnd)
 {
     TCHAR fileName[MAX_PATH] = {};
@@ -2021,35 +2173,15 @@ void CreateLocalFolder(HWND hwnd)
 
 void DeleteLocalSelected(HWND hwnd)
 {
-    int sel = ListView_GetNextItem(hLocalList, -1, LVNI_SELECTED);
-    if (sel <= 0)
+    const auto entries = SelectedEntries(hLocalList);
+    if (entries.empty()) { AddLog("log.select_local_delete"); return; }
+    if (!ConfirmDeletion(hwnd, false, entries)) return;
+    for (const auto& entry : entries)
     {
-        AddLog("log.select_local_delete");
-        return;
+        bool ok = IsSafeLocalName(entry.name) && DeleteLocalTree(BuildLocalFullPath(entry.name.c_str()), entry.kind == KIND_FOLDER);
+        AddLog(ok ? "log.local_deleted" : "log.local_delete_failed", entry.name);
     }
-
-    TCHAR name[MAX_PATH];
-    ListView_GetItemText(hLocalList, sel, 0, name, MAX_PATH);
-
-    if (!Confirm(hwnd, "dialog.confirm_delete", "dialog.confirm_local", name))
-        return;
-
-    std::basic_string<TCHAR> fullPath = BuildLocalFullPath(name);
-    BOOL ok = FALSE;
-    if (GetItemKind(hLocalList, sel) == KIND_FOLDER)
-        ok = RemoveDirectory(fullPath.c_str());
-    else
-        ok = DeleteFile(fullPath.c_str());
-
-    if (ok)
-    {
-        LoadLocalDirectory();
-        AddLog("log.local_deleted", name);
-    }
-    else
-    {
-        AddLog("log.local_delete_failed");
-    }
+    LoadLocalDirectory();
 }
 
 // ==========================================
@@ -2115,43 +2247,115 @@ void CreateRemoteFolder(HWND hwnd)
     }
 }
 
+// Strict Unix LIST parsing for recursive operations. Unknown formats and links fail closed.
+bool ReadRemoteChildren(const Text& path, std::vector<TreeEntry>& children)
+{
+    children.clear();
+    std::string raw;
+    if (!RunSystemCurl(BuildCurlAuthAndUrl(JoinPath(path, Text(), _T('/'))), raw)) return false;
+    std::istringstream stream(raw);
+    std::string line;
+    while (std::getline(stream, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line.compare(0, 6, "total ") == 0 && line.size() > 6 &&
+            line.find_first_not_of("0123456789", 6) == std::string::npos) continue;
+        std::istringstream ls(line);
+        std::string perms, links, owner, group, size, month, day, date;
+        if (!(ls >> perms >> links >> owner >> group >> size >> month >> day >> date) ||
+            perms.size() < 10 || (perms[0] != 'd' && perms[0] != '-') ||
+            size.find_first_not_of("0123456789") != std::string::npos) return false;
+        std::string name;
+        std::getline(ls, name);
+        size_t first = name.find_first_not_of(" \t");
+        if (first == std::string::npos) return false;
+        name = name.substr(first);
+        if (name == "." || name == "..") continue;
+        Text converted = AnsiToTChar(name);
+        if (!IsSafeRemoteName(converted) || converted.size() >= MAX_PATH || ToUtf8(converted) != name) return false;
+        for (const auto& previous : children) if (previous.name == converted) return false;
+        children.push_back({converted, perms[0] == 'd'});
+    }
+    std::string names;
+    if (!RunSystemCurl(_T("--list-only ") + BuildCurlAuthAndUrl(JoinPath(path, Text(), _T('/'))), names)) return false;
+    std::istringstream nameStream(names);
+    std::vector<Text> exactNames;
+    while (std::getline(nameStream, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "." || line == "..") continue;
+        Text exact = AnsiToTChar(line);
+        if (!IsSafeRemoteName(exact) || ToUtf8(exact) != line) return false;
+        exactNames.push_back(exact);
+    }
+    if (exactNames.size() != children.size()) return false;
+    for (const auto& child : children)
+        if (std::count(exactNames.begin(), exactNames.end(), child.name) != 1) return false;
+    return true;
+}
+
+bool VerifyRemoteSelection(const std::vector<SelectedEntry>& entries)
+{
+    std::string raw;
+    if (!RunSystemCurl(_T("--list-only ") + BuildCurlAuthAndUrl(JoinPath(currentRemotePath, Text(), _T('/'))), raw)) return false;
+    std::istringstream stream(raw);
+    std::string line;
+    std::vector<std::string> names;
+    while (std::getline(stream, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        names.push_back(line);
+    }
+    for (const auto& entry : entries)
+    {
+        if (entry.kind == KIND_UNSUPPORTED) continue;
+        std::string target = ToUtf8(entry.name);
+        size_t matches = 0;
+        for (const auto& name : names)
+        {
+            size_t first = name.find_first_not_of(" \t");
+            if (first != std::string::npos && name.substr(first) == target) ++matches;
+        }
+        if (matches != 1 || std::count(names.begin(), names.end(), target) != 1) return false;
+    }
+    return true;
+}
+
+bool RemoteCommand(const TCHAR* verb, const Text& path)
+{
+    if (path.size() <= 1 || path[0] != _T('/')) return false;
+    std::string output;
+    return RunSystemCurl(_T("-Q ") + QuoteArg(Text(verb) + path.substr(1)) + _T(" ") + BuildCurlAuthAndUrl(_T("/")), output);
+}
+
+bool DeleteRemoteTree(const Text& path, bool directory, unsigned depth = 0)
+{
+    if (depth >= 128) return false;
+    if (!directory) return RemoteCommand(_T("DELE "), path);
+    std::vector<TreeEntry> children;
+    if (!ReadRemoteChildren(path, children)) return false;
+    bool ok = true;
+    for (const auto& child : children)
+        if (!DeleteRemoteTree(JoinPath(path, child.name, _T('/')), child.directory, depth + 1)) ok = false;
+    return ok && RemoteCommand(_T("RMD "), path);
+}
+
 void DeleteRemoteSelected(HWND hwnd)
 {
     if (!isConnected) { AddLog("log.connect_first"); return; }
-
-    int sel = ListView_GetNextItem(hRemoteList, -1, LVNI_SELECTED);
-    if (sel <= 0)
+    const auto entries = SelectedEntries(hRemoteList);
+    if (entries.empty()) { AddLog("log.select_remote_delete"); return; }
+    if (!ConfirmDeletion(hwnd, true, entries)) return;
+    if (!VerifyRemoteSelection(entries)) { AddLog("log.remote_listing_unsafe"); return; }
+    for (const auto& entry : entries)
     {
-        AddLog("log.select_remote_delete");
-        return;
+        bool ok = entry.kind != KIND_UNSUPPORTED && IsSafeRemoteName(entry.name) &&
+            DeleteRemoteTree(JoinPath(currentRemotePath, entry.name, _T('/')), entry.kind == KIND_FOLDER);
+        AddLog(ok ? "log.remote_deleted" : "log.remote_delete_failed", entry.name);
     }
-
-    TCHAR name[MAX_PATH];
-    ListView_GetItemText(hRemoteList, sel, 0, name, MAX_PATH);
-
-    if (!Confirm(hwnd, "dialog.confirm_delete", "dialog.confirm_remote", name))
-        return;
-
-    if (!IsSafeRemoteName(name)) { AddLog("log.invalid_name"); return; }
-    std::basic_string<TCHAR> fullRemotePath = (currentRemotePath == _T("/") ? _T("/") : currentRemotePath + _T("/")) + name;
-    bool isDir = (GetItemKind(hRemoteList, sel) == KIND_FOLDER);
-    std::basic_string<TCHAR> ftpCmd = (isDir ? _T("RMD ") : _T("DELE ")) + fullRemotePath.substr(1);
-
-    std::basic_string<TCHAR> args = _T("-Q ") + QuoteArg(ftpCmd) + _T(" ") + BuildCurlAuthAndUrl(_T("/"));
-    std::string output;
-
-    if (RunSystemCurl(args, output))
-    {
-        AddLog("log.remote_deleted", name);
-        LoadRemoteDirectory();
-    }
-    else
-    {
-        AddLog("log.remote_delete_failed");
-
-    }
+    LoadRemoteDirectory();
 }
-
 
 // ==========================================
 // OPERACJE FTP/FTPS (POLACZ, ROZLACZ, TRANSFER)
@@ -2227,99 +2431,107 @@ void DisconnectServer()
     AddLog("log.disconnected");
 }
 
+bool UploadTree(const Text& local, const Text& remote, bool directory, unsigned depth = 0)
+{
+    if (depth >= 128) return false;
+    DWORD attrs = GetFileAttributes(local.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) return false;
+    if (!directory)
+    {
+        std::string output;
+        return RunSystemCurl(_T("-T ") + QuoteArg(local) + _T(" ") + BuildCurlAuthAndUrl(remote), output);
+    }
+    std::vector<TreeEntry> children;
+    if (!ReadLocalChildren(local, children)) return false;
+    // Existing directories may be merged; a failed MKD is acceptable only if LIST succeeds.
+    if (!RemoteCommand(_T("MKD "), remote))
+    {
+        std::vector<TreeEntry> existing;
+        if (!ReadRemoteChildren(remote, existing)) return false;
+    }
+    bool ok = true;
+    for (const auto& child : children)
+    {
+        if (!IsSafeRemoteName(child.name) || !UploadTree(JoinPath(local, child.name, _T('\\')),
+            JoinPath(remote, child.name, _T('/')), child.directory, depth + 1)) ok = false;
+    }
+    return ok;
+}
+
+bool DownloadTree(const Text& remote, const Text& local, const Text& name, const Text& parent,
+                  bool directory, unsigned depth = 0)
+{
+    if (depth >= 128) return false;
+    DWORD attrs = GetFileAttributes(local.c_str());
+    bool exists = attrs != INVALID_FILE_ATTRIBUTES;
+    if (exists && ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory)) return false;
+    if (directory)
+    {
+        std::vector<TreeEntry> children;
+        if (!ReadRemoteChildren(remote, children)) return false;
+        // Windows treats case-only names as identical: do not silently merge them.
+        for (size_t i = 0; i < children.size(); ++i)
+        {
+            if (!IsSafeLocalName(children[i].name)) return false;
+            for (size_t j = 0; j < i; ++j)
+                if (_tcsicmp(children[i].name.c_str(), children[j].name.c_str()) == 0) return false;
+        }
+        if (!exists && !CreateDirectory(local.c_str(), NULL)) return false;
+        bool ok = true;
+        for (const auto& child : children)
+            if (!DownloadTree(JoinPath(remote, child.name, _T('/')), JoinPath(local, child.name, _T('\\')),
+                              child.name, local, child.directory, depth + 1)) ok = false;
+        return ok;
+    }
+    if (exists && !Confirm(GetParent(hLocalList), "dialog.overwrite_title", "dialog.overwrite", local)) return false;
+    TCHAR tempFile[MAX_PATH] = {};
+    if (!GetTempFileName(parent.c_str(), _T("ftp"), 0, tempFile))
+    { AddLog("log.temp_failed", name); return false; }
+    std::string output;
+    bool ok = RunSystemCurl(_T("-o ") + QuoteArg(tempFile) + _T(" ") + BuildCurlAuthAndUrl(remote), output);
+    if (ok && MoveFileEx(tempFile, local.c_str(), exists ? MOVEFILE_REPLACE_EXISTING : 0)) return true;
+    if (ok) AddLog("log.move_failed", name);
+    DeleteFile(tempFile);
+    return false;
+}
+
 void UploadFile()
 {
     if (!isConnected) { AddLog("log.connect_first"); return; }
-
-    int sel = ListView_GetNextItem(hLocalList, -1, LVNI_SELECTED);
-    if (sel <= 0) { AddLog("log.select_upload"); return; }
-
-    TCHAR fileName[MAX_PATH];
-    ListView_GetItemText(hLocalList, sel, 0, fileName, MAX_PATH);
-
-    if (GetItemKind(hLocalList, sel) == KIND_FOLDER)
+    const auto entries = SelectedEntries(hLocalList);
+    if (entries.empty()) { AddLog("log.select_upload"); return; }
+    for (const auto& entry : entries)
     {
-        AddLog("log.upload_folder");
-        return;
+        AddLog("log.uploading", entry.name);
+        UpdateWindow(GetParent(hLog));
+        bool ok = IsSafeLocalName(entry.name) && IsSafeRemoteName(entry.name) &&
+            UploadTree(BuildLocalFullPath(entry.name.c_str()), JoinPath(currentRemotePath, entry.name, _T('/')), entry.kind == KIND_FOLDER);
+        AddLog(ok ? "log.upload_ok" : "log.upload_failed", entry.name);
     }
-
-    if (!IsSafeLocalName(fileName) || !IsSafeRemoteName(fileName)) { AddLog("log.invalid_name"); return; }
-    std::basic_string<TCHAR> localFilePath = BuildLocalFullPath(fileName);
-    DWORD attrs = GetFileAttributes(localFilePath.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) { AddLog("log.invalid_name"); return; }
-    std::basic_string<TCHAR> remoteFile = (currentRemotePath == _T("/") ? _T("/") : currentRemotePath + _T("/")) + fileName;
-    std::basic_string<TCHAR> args = _T("-T ") + QuoteArg(localFilePath) + _T(" ") + BuildCurlAuthAndUrl(remoteFile);
-
-    AddLog("log.uploading");
-    std::string output;
-    UpdateWindow(GetParent(hLog));
-    if (RunSystemCurl(args, output))
-    {
-        AddLog("log.upload_ok");
-        LoadRemoteDirectory();
-    }
-    else
-    {
-        AddLog("log.upload_failed");
-
-    }
+    LoadRemoteDirectory();
 }
 
 void DownloadFile()
 {
     if (!isConnected) { AddLog("log.connect_first"); return; }
-
-    int sel = ListView_GetNextItem(hRemoteList, -1, LVNI_SELECTED);
-    if (sel <= 0) { AddLog("log.select_download"); return; }
-
-    TCHAR fileName[MAX_PATH];
-    ListView_GetItemText(hRemoteList, sel, 0, fileName, MAX_PATH);
-
-    if (GetItemKind(hRemoteList, sel) == KIND_FOLDER)
+    const auto entries = SelectedEntries(hRemoteList);
+    if (entries.empty()) { AddLog("log.select_download"); return; }
+    if (!VerifyRemoteSelection(entries)) { AddLog("log.remote_listing_unsafe"); return; }
+    for (const auto& entry : entries)
     {
-        AddLog("log.download_folder");
-        return;
+        AddLog("log.downloading", entry.name);
+        UpdateWindow(GetParent(hLog));
+        bool collision = false;
+        for (const auto& other : entries)
+            if (other.index != entry.index && _tcsicmp(other.name.c_str(), entry.name.c_str()) == 0) collision = true;
+        bool ok = !collision && entry.kind != KIND_UNSUPPORTED && IsSafeLocalName(entry.name) && IsSafeRemoteName(entry.name) &&
+            DownloadTree(JoinPath(currentRemotePath, entry.name, _T('/')), BuildLocalFullPath(entry.name.c_str()),
+                         entry.name, currentLocalPath, entry.kind == KIND_FOLDER);
+        AddLog(ok ? "log.download_ok" : "log.download_failed", entry.name);
     }
-
-    if (!IsSafeLocalName(fileName)) { AddLog("log.invalid_name"); return; }
-    Text localFilePath = BuildLocalFullPath(fileName);
-    DWORD attrs = GetFileAttributes(localFilePath.c_str());
-    bool overwrite = false;
-    if (attrs != INVALID_FILE_ATTRIBUTES)
-    {
-        if (attrs & FILE_ATTRIBUTE_DIRECTORY) { AddLog("log.invalid_name"); return; }
-        if (!Confirm(GetParent(hLocalList), "dialog.overwrite_title", "dialog.overwrite", fileName)) return;
-        overwrite = true;
-    }
-    TCHAR tempFile[MAX_PATH] = {};
-    if (!GetTempFileName(currentLocalPath, _T("ftp"), 0, tempFile))
-    {
-        AddLog("log.temp_failed");
-        return;
-    }
-    Text remoteFile = (currentRemotePath == _T("/") ? _T("/") : currentRemotePath + _T("/")) + fileName;
-    Text args = _T("-o ") + QuoteArg(tempFile) + _T(" ") + BuildCurlAuthAndUrl(remoteFile);
-    AddLog("log.downloading");
-    std::string output;
-    UpdateWindow(GetParent(hLog));
-    if (RunSystemCurl(args, output))
-    {
-        DWORD flags = overwrite ? MOVEFILE_REPLACE_EXISTING : 0;
-        if (MoveFileEx(tempFile, localFilePath.c_str(), flags))
-            AddLog("log.download_ok");
-        else
-        {
-            DeleteFile(tempFile);
-            AddLog("log.move_failed");
-        }
-        LoadLocalDirectory();
-    }
-    else
-    {
-        DeleteFile(tempFile);
-        AddLog("log.download_failed");
-
-    }
+    LoadLocalDirectory();
 }
 
 // ==========================================
@@ -2362,7 +2574,7 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
 
         // Polecenia menu kontekstowego
         case ID_CTX_LOCAL_OPEN:
-            OpenLocalItem(ListView_GetNextItem(hLocalList, -1, LVNI_SELECTED));
+            OpenLocalSelected();
             break;
         case ID_CTX_LOCAL_NEWFILE:
             CreateLocalFile(hwnd);
@@ -2399,8 +2611,12 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             HWND list = nmhdr->hwndFrom;
             if (list == hLocalList || list == hRemoteList)
             {
-                ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
-                if (clicked->iItem >= 0) ListView_SetItemState(list, clicked->iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                // Keep a multi-selection when opening its context menu.
+                if (clicked->iItem >= 0 && !(ListView_GetItemState(list, clicked->iItem, LVIS_SELECTED) & LVIS_SELECTED))
+                {
+                    ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                    ListView_SetItemState(list, clicked->iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                }
             }
             POINT pt;
             GetCursorPos(&pt);
@@ -2408,12 +2624,12 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
 
             if (nmhdr->hwndFrom == hLocalList)
             {
-                int sel = ListView_GetNextItem(hLocalList, -1, LVNI_SELECTED);
-                if (sel > 0)
+                const auto entries = SelectedEntries(hLocalList);
+                if (CanOpenLocalSelection(entries))
                     AppendMenu(hMenu, MF_STRING, ID_CTX_LOCAL_OPEN, Tr("menu.open"));
                 AppendMenu(hMenu, MF_STRING, ID_CTX_LOCAL_NEWFILE, Tr("menu.new_file"));
                 AppendMenu(hMenu, MF_STRING, ID_CTX_LOCAL_NEWDIR, Tr("menu.new_folder"));
-                if (sel > 0)
+                if (!entries.empty())
                 {
                     AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenu(hMenu, MF_STRING, ID_CTX_LOCAL_DELETE, Tr("menu.delete"));
@@ -2422,9 +2638,9 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             }
             else if (nmhdr->hwndFrom == hRemoteList && isConnected)
             {
-                int sel = ListView_GetNextItem(hRemoteList, -1, LVNI_SELECTED);
+                const auto entries = SelectedEntries(hRemoteList);
                 AppendMenu(hMenu, MF_STRING, ID_CTX_REMOTE_NEWDIR, Tr("menu.remote_folder"));
-                if (sel > 0)
+                if (!entries.empty())
                 {
                     AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenu(hMenu, MF_STRING, ID_CTX_REMOTE_DELETE, Tr("menu.remote_delete"));
