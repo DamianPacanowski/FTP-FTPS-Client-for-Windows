@@ -1,0 +1,34 @@
+#include <windows.h>
+#include "../ftp_version.h"
+
+101 ICON "../FTP.ico"
+32001 RCDATA "../bin/Release/FTP.exe"
+#include "languages.generated.rc"
+1 24 "setup.manifest"
+
+1 VERSIONINFO
+ FILEVERSION FTP_VERSION_NUM
+ PRODUCTVERSION FTP_VERSION_NUM
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "FTP Client Setup\0"
+            VALUE "FileVersion", FTP_FILE_VERSION_STRING
+            VALUE "InternalName", "FTP_Setup\0"
+            VALUE "OriginalFilename", "FTP_Setup.exe\0"
+            VALUE "ProductName", "FTP Client\0"
+            VALUE "ProductVersion", FTP_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<CodeBlocks_project_file>
+    <FileVersion major="1" minor="6" />
+    <Project>
+        <Option title="FTP_Setup" />
+        <Option compiler="gcc" />
+        <Build>
+            <Target title="Release">
+                <Option output="bin/Release/FTP_Setup" prefix_auto="1" extension_auto="1" />
+                <Option object_output="obj/Release/" />
+                <Option type="0" />
+                <Option compiler="gcc" />
+                <Compiler><Add option="-O2" /></Compiler>
+                <Linker><Add option="-s" /></Linker>
+            </Target>
+        </Build>
+        <Compiler>
+            <Add option="-Wall" />
+            <Add option="-std=c++11" />
+        </Compiler>
+        <Linker>
+            <Add option="-static" />
+            <Add option="-mwindows" />
+            <Add library="ole32" />
+            <Add library="shell32" />
+            <Add library="uuid" />
+            <Add library="version" />
+            <Add library="comctl32" />
+        </Linker>
+        <ExtraCommands>
+            <Add before="cmd /c call &quot;$(PROJECT_DIR)generate_languages.cmd&quot;" />
+        </ExtraCommands>
+        <Unit filename="generate_languages.cmd"><Option compile="0" /><Option link="0" /></Unit>
+        <Unit filename="setup.cpp" />
+        <Unit filename="setup.rc"><Option compilerVar="WINDRES" /></Unit>
+        <Unit filename="setup.manifest"><Option compile="0" /><Option link="0" /></Unit>
+        <Unit filename="languages/pl.lang"><Option compile="0" /><Option link="0" /></Unit>
+        <Unit filename="languages/en.lang"><Option compile="0" /><Option link="0" /></Unit>
+        <Extensions />
+    </Project>
+</CodeBlocks_project_file>

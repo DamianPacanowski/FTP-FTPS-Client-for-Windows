@@ -1,1 +1,3 @@
 101 ICON "FTP.ico"
+
+#include "ftp_version.rc"
